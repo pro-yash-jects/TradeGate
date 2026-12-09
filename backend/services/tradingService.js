@@ -39,6 +39,7 @@ export function computeSellHoldingMetrics(existing, sellQty, sellTotalProceeds) 
 }
 
 async function applyBuyToHolding(userId, symbol, quantity, totalAmount) {
+  const cleanAmount = round2(totalAmount);
   const existing = await Holding.findOne({ userId, symbol });
   if (!existing) {
     try {
@@ -47,8 +48,8 @@ async function applyBuyToHolding(userId, symbol, quantity, totalAmount) {
         symbol,
         quantity,
         reservedQuantity: 0,
-        avgBuyPrice: round4(totalAmount / quantity),
-        totalCostBasis: round2(totalAmount),
+        avgBuyPrice: round4(cleanAmount / quantity),
+        totalCostBasis: cleanAmount,
         realizedPnl: 0,
       });
     } catch (err) {
@@ -58,17 +59,18 @@ async function applyBuyToHolding(userId, symbol, quantity, totalAmount) {
 
   const updated = await Holding.findOneAndUpdate(
     { userId, symbol },
-    {
-      $inc: {
-        quantity,
-        totalCostBasis: round2(totalAmount),
+    [
+      {
+        $set: {
+          quantity: { $add: ['$quantity', quantity] },
+          totalCostBasis: { $round: [{ $add: ['$totalCostBasis', cleanAmount] }, 2] },
+        },
       },
-    },
-    { returnDocument: 'after' }
+    ],
+    { returnDocument: 'after', updatePipeline: true }
   );
 
   const owned = updated.quantity + updated.reservedQuantity;
-  updated.totalCostBasis = round2(updated.totalCostBasis);
   updated.avgBuyPrice = owned > 0 ? round4(updated.totalCostBasis / owned) : 0;
   await updated.save();
   return updated;
@@ -88,18 +90,33 @@ async function settleInstantSellHolding(userId, symbol, quantity, totalProceeds)
   const metrics = computeSellHoldingMetrics(before, quantity, totalProceeds);
   await Holding.findOneAndUpdate(
     { _id: before._id },
+    [
+      {
+        $set: {
+          totalCostBasis: metrics.newTotalCostBasis,
+          avgBuyPrice: metrics.newAvgBuyPrice,
+          realizedPnl: { $round: [{ $add: ['$realizedPnl', metrics.realizedPnl] }, 2] },
+        },
+      },
+    ],
+    { updatePipeline: true }
+  );
+
+  return { before, realizedPnl: metrics.realizedPnl };
+}
+
+async function restoreInstantSellHolding(before) {
+  await Holding.findOneAndUpdate(
+    { _id: before._id },
     {
       $set: {
-        totalCostBasis: metrics.newTotalCostBasis,
-        avgBuyPrice: metrics.newAvgBuyPrice,
-      },
-      $inc: {
-        realizedPnl: metrics.realizedPnl,
+        quantity: before.quantity,
+        totalCostBasis: before.totalCostBasis,
+        avgBuyPrice: before.avgBuyPrice,
+        realizedPnl: before.realizedPnl,
       },
     }
   );
-
-  return metrics.realizedPnl;
 }
 
 async function settleReservedSellHolding(userId, symbol, quantity, totalProceeds) {
@@ -116,18 +133,83 @@ async function settleReservedSellHolding(userId, symbol, quantity, totalProceeds
   const metrics = computeSellHoldingMetrics(before, quantity, totalProceeds);
   await Holding.findOneAndUpdate(
     { _id: before._id },
-    {
-      $set: {
-        totalCostBasis: metrics.newTotalCostBasis,
-        avgBuyPrice: metrics.newAvgBuyPrice,
+    [
+      {
+        $set: {
+          totalCostBasis: metrics.newTotalCostBasis,
+          avgBuyPrice: metrics.newAvgBuyPrice,
+          realizedPnl: { $round: [{ $add: ['$realizedPnl', metrics.realizedPnl] }, 2] },
+        },
       },
-      $inc: {
-        realizedPnl: metrics.realizedPnl,
-      },
-    }
+    ],
+    { updatePipeline: true }
   );
 
   return metrics.realizedPnl;
+}
+
+async function debitCash(userId, amount) {
+  return User.findOneAndUpdate(
+    { _id: userId, status: 'active', cashBalance: { $gte: amount } },
+    [
+      {
+        $set: {
+          cashBalance: { $round: [{ $subtract: ['$cashBalance', amount] }, 2] },
+        },
+      },
+    ],
+    { returnDocument: 'after', updatePipeline: true }
+  );
+}
+
+async function creditCash(userId, amount) {
+  return User.findOneAndUpdate(
+    { _id: userId },
+    [
+      {
+        $set: {
+          cashBalance: { $round: [{ $add: ['$cashBalance', amount] }, 2] },
+        },
+      },
+    ],
+    { returnDocument: 'after', updatePipeline: true }
+  );
+}
+
+async function reserveCash(userId, amount) {
+  return User.findOneAndUpdate(
+    { _id: userId, status: 'active', cashBalance: { $gte: amount } },
+    [
+      {
+        $set: {
+          cashBalance: { $round: [{ $subtract: ['$cashBalance', amount] }, 2] },
+          reservedCash: { $round: [{ $add: ['$reservedCash', amount] }, 2] },
+        },
+      },
+    ],
+    { returnDocument: 'after', updatePipeline: true }
+  );
+}
+
+async function releaseReservedCash(userId, amount, { refundToCash = false } = {}) {
+  const updated = await User.findOneAndUpdate(
+    { _id: userId, reservedCash: { $gte: amount } },
+    [
+      {
+        $set: {
+          reservedCash: { $round: [{ $subtract: ['$reservedCash', amount] }, 2] },
+          ...(refundToCash
+            ? { cashBalance: { $round: [{ $add: ['$cashBalance', amount] }, 2] } }
+            : {}),
+        },
+      },
+    ],
+    { returnDocument: 'after', updatePipeline: true }
+  );
+  if (!updated) {
+    throw new AppError('Reserved escrow balance mismatch during settlement', 409, 'ESCROW_MISMATCH');
+  }
+  return updated;
 }
 
 /**
@@ -174,11 +256,7 @@ export async function placeOrder({
 
   if (type === 'buy') {
     if (status === 'approved') {
-      const debited = await User.findOneAndUpdate(
-        { _id: userId, status: 'active', cashBalance: { $gte: totalAmount } },
-        { $inc: { cashBalance: -totalAmount } },
-        { returnDocument: 'after' }
-      );
+      const debited = await debitCash(userId, totalAmount);
       if (!debited) {
         throw new AppError('Insufficient available buying power for this order', 400, 'INSUFFICIENT_FUNDS');
       }
@@ -202,8 +280,7 @@ export async function placeOrder({
         });
         return { transaction: tx, idempotentHit: false };
       } catch (err) {
-        // Compensation rollback if post-debit write fails
-        await User.findByIdAndUpdate(userId, { $inc: { cashBalance: totalAmount } });
+        await creditCash(userId, totalAmount);
         if (err.code === 11000 && clientOrderId) {
           const dup = await Transaction.findOne({ userId, clientOrderId });
           if (dup) return { transaction: dup, idempotentHit: true };
@@ -213,11 +290,7 @@ export async function placeOrder({
     }
 
     // Pending buy: move funds from cashBalance to reservedCash escrow
-    const reserved = await User.findOneAndUpdate(
-      { _id: userId, status: 'active', cashBalance: { $gte: totalAmount } },
-      { $inc: { cashBalance: -totalAmount, reservedCash: totalAmount } },
-      { returnDocument: 'after' }
-    );
+    const reserved = await reserveCash(userId, totalAmount);
     if (!reserved) {
       throw new AppError('Insufficient available buying power to reserve this order', 400, 'INSUFFICIENT_FUNDS');
     }
@@ -239,9 +312,7 @@ export async function placeOrder({
       });
       return { transaction: tx, idempotentHit: false };
     } catch (err) {
-      await User.findByIdAndUpdate(userId, {
-        $inc: { cashBalance: totalAmount, reservedCash: -totalAmount },
-      });
+      await releaseReservedCash(userId, totalAmount, { refundToCash: true }).catch(() => {});
       if (err.code === 11000 && clientOrderId) {
         const dup = await Transaction.findOne({ userId, clientOrderId });
         if (dup) return { transaction: dup, idempotentHit: true };
@@ -252,9 +323,16 @@ export async function placeOrder({
 
   // SELL order
   if (status === 'approved') {
-    const realizedPnl = await settleInstantSellHolding(userId, symbol, quantity, totalAmount);
+    const { before, realizedPnl } = await settleInstantSellHolding(
+      userId,
+      symbol,
+      quantity,
+      totalAmount
+    );
+    let cashCredited = false;
     try {
-      await User.findByIdAndUpdate(userId, { $inc: { cashBalance: totalAmount } });
+      await creditCash(userId, totalAmount);
+      cashCredited = true;
       const tx = await Transaction.create({
         userId,
         symbol,
@@ -273,6 +351,10 @@ export async function placeOrder({
       });
       return { transaction: tx, idempotentHit: false };
     } catch (err) {
+      if (cashCredited) {
+        await debitCash(userId, totalAmount).catch(() => {});
+      }
+      await restoreInstantSellHolding(before).catch(() => {});
       if (err.code === 11000 && clientOrderId) {
         const dup = await Transaction.findOne({ userId, clientOrderId });
         if (dup) return { transaction: dup, idempotentHit: true };
@@ -347,23 +429,37 @@ export async function cancelOrder({ userId, transactionId }) {
     throw new AppError(`Cannot cancel order with status "${existing.status}"`, 409, 'ORDER_NOT_PENDING');
   }
 
-  if (claimed.type === 'buy') {
-    await User.findOneAndUpdate(
-      { _id: claimed.userId, reservedCash: { $gte: claimed.totalAmount } },
-      { $inc: { cashBalance: claimed.totalAmount, reservedCash: -claimed.totalAmount } }
-    );
-  } else {
-    await Holding.findOneAndUpdate(
-      { userId: claimed.userId, symbol: claimed.symbol, reservedQuantity: { $gte: claimed.quantity } },
-      { $inc: { quantity: claimed.quantity, reservedQuantity: -claimed.quantity } }
-    );
+  try {
+    if (claimed.type === 'buy') {
+      await releaseReservedCash(claimed.userId, claimed.totalAmount, { refundToCash: true });
+    } else {
+      const unlocked = await Holding.findOneAndUpdate(
+        { userId: claimed.userId, symbol: claimed.symbol, reservedQuantity: { $gte: claimed.quantity } },
+        { $inc: { quantity: claimed.quantity, reservedQuantity: -claimed.quantity } },
+        { returnDocument: 'after' }
+      );
+      if (!unlocked) {
+        throw new AppError('Reserved shares inconsistent during cancellation', 409, 'ESCROW_MISMATCH');
+      }
+    }
+  } catch (err) {
+    // Revert claimed status if escrow release unexpectedly failed
+    await Transaction.findByIdAndUpdate(claimed._id, {
+      $set: {
+        status: 'pending',
+        pendingKind: claimed.limitPrice ? 'limit' : 'compliance',
+        reviewNote: '',
+      },
+    });
+    throw err;
   }
 
   return claimed;
 }
 
 /**
- * Admin reviews a pending order (approve or reject) with atomic settlement or refund.
+ * Admin reviews a pending compliance order (approve or reject) with atomic settlement or refund.
+ * Resting limit orders awaiting price triggers cannot be manually force-filled here.
  */
 export async function reviewOrder({ adminId, transactionId, status, reviewNote = '' }) {
   if (!['approved', 'rejected'].includes(status)) {
@@ -372,7 +468,7 @@ export async function reviewOrder({ adminId, transactionId, status, reviewNote =
 
   const now = new Date();
   const claimed = await Transaction.findOneAndUpdate(
-    { _id: transactionId, status: 'pending' },
+    { _id: transactionId, status: 'pending', pendingKind: 'compliance' },
     {
       $set: {
         status,
@@ -391,44 +487,55 @@ export async function reviewOrder({ adminId, transactionId, status, reviewNote =
     if (!existing) {
       throw new AppError('Transaction not found', 404, 'ORDER_NOT_FOUND');
     }
+    if (existing.status === 'pending' && existing.pendingKind === 'limit') {
+      throw new AppError(
+        'Resting limit orders await market price execution and cannot be manually approved before trigger',
+        409,
+        'LIMIT_ORDER_NOT_TRIGGERED'
+      );
+    }
     throw new AppError(`Order already finalized with status "${existing.status}"`, 409, 'ORDER_ALREADY_FINALIZED');
   }
 
-  if (status === 'approved') {
-    if (claimed.type === 'buy') {
-      const released = await User.findOneAndUpdate(
-        { _id: claimed.userId, reservedCash: { $gte: claimed.totalAmount } },
-        { $inc: { reservedCash: -claimed.totalAmount } },
+  try {
+    if (status === 'approved') {
+      if (claimed.type === 'buy') {
+        await releaseReservedCash(claimed.userId, claimed.totalAmount, { refundToCash: false });
+        await applyBuyToHolding(claimed.userId, claimed.symbol, claimed.quantity, claimed.totalAmount);
+      } else {
+        const realizedPnl = await settleReservedSellHolding(
+          claimed.userId,
+          claimed.symbol,
+          claimed.quantity,
+          claimed.totalAmount
+        );
+        claimed.realizedPnl = realizedPnl;
+        await claimed.save();
+        await creditCash(claimed.userId, claimed.totalAmount);
+      }
+    } else if (claimed.type === 'buy') {
+      await releaseReservedCash(claimed.userId, claimed.totalAmount, { refundToCash: true });
+    } else {
+      const unlocked = await Holding.findOneAndUpdate(
+        { userId: claimed.userId, symbol: claimed.symbol, reservedQuantity: { $gte: claimed.quantity } },
+        { $inc: { quantity: claimed.quantity, reservedQuantity: -claimed.quantity } },
         { returnDocument: 'after' }
       );
-      if (!released) {
-        throw new AppError('Reserved funds inconsistent during settlement', 500, 'ESCROW_MISMATCH');
+      if (!unlocked) {
+        throw new AppError('Reserved shares inconsistent during rejection', 409, 'ESCROW_MISMATCH');
       }
-      await applyBuyToHolding(claimed.userId, claimed.symbol, claimed.quantity, claimed.totalAmount);
-    } else {
-      const realizedPnl = await settleReservedSellHolding(
-        claimed.userId,
-        claimed.symbol,
-        claimed.quantity,
-        claimed.totalAmount
-      );
-      claimed.realizedPnl = realizedPnl;
-      await claimed.save();
-      await User.findByIdAndUpdate(claimed.userId, { $inc: { cashBalance: claimed.totalAmount } });
     }
-  } else {
-    // Rejected: release escrow back to user
-    if (claimed.type === 'buy') {
-      await User.findOneAndUpdate(
-        { _id: claimed.userId, reservedCash: { $gte: claimed.totalAmount } },
-        { $inc: { cashBalance: claimed.totalAmount, reservedCash: -claimed.totalAmount } }
-      );
-    } else {
-      await Holding.findOneAndUpdate(
-        { userId: claimed.userId, symbol: claimed.symbol, reservedQuantity: { $gte: claimed.quantity } },
-        { $inc: { quantity: claimed.quantity, reservedQuantity: -claimed.quantity } }
-      );
-    }
+  } catch (err) {
+    await Transaction.findByIdAndUpdate(claimed._id, {
+      $set: {
+        status: 'pending',
+        pendingKind: 'compliance',
+        reviewedBy: null,
+        reviewedAt: null,
+        executedAt: null,
+      },
+    });
+    throw err;
   }
 
   return claimed.populate('userId', 'firstName lastName email');
@@ -452,7 +559,13 @@ export async function matchUserLimitOrders(userId) {
 
   const settled = [];
   for (const tx of openLimits) {
-    const quote = await getQuote(tx.symbol);
+    let quote;
+    try {
+      quote = await getQuote(tx.symbol);
+    } catch {
+      continue;
+    }
+
     const priceMet =
       tx.type === 'buy' ? quote.price <= tx.limitPrice : quote.price >= tx.limitPrice;
     if (!priceMet) continue;
@@ -461,18 +574,26 @@ export async function matchUserLimitOrders(userId) {
     const executionTotal = round2(tx.quantity * executionPrice);
 
     if (policy.gateAllOrders || executionTotal > policy.autoApproveMaxNotional) {
-      // Price triggered, escalate to Compliance Gate
+      const prevReserved = tx.totalAmount;
       const escalated = await Transaction.findOneAndUpdate(
         { _id: tx._id, status: 'pending', pendingKind: 'limit' },
         {
           $set: {
             pendingKind: 'compliance',
-            gateReason: `Limit triggered at $${executionPrice.toFixed(2)}; queued for Compliance Gate`,
+            price: executionPrice,
+            totalAmount: executionTotal,
+            gateReason: `Limit triggered at $${executionPrice.toFixed(2)} (limit $${tx.limitPrice.toFixed(2)}); queued for Compliance Gate`,
           },
         },
         { returnDocument: 'after' }
       );
-      if (escalated) settled.push(escalated);
+      if (escalated) {
+        if (tx.type === 'buy' && prevReserved > executionTotal) {
+          const diff = round2(prevReserved - executionTotal);
+          await releaseReservedCash(tx.userId, diff, { refundToCash: true }).catch(() => {});
+        }
+        settled.push(escalated);
+      }
       continue;
     }
 
@@ -485,7 +606,7 @@ export async function matchUserLimitOrders(userId) {
           price: executionPrice,
           totalAmount: executionTotal,
           executedAt: new Date(),
-          gateReason: `Limit ${tx.type} filled at $${executionPrice.toFixed(2)}`,
+          gateReason: `Limit ${tx.type} filled at $${executionPrice.toFixed(2)} (limit $${tx.limitPrice.toFixed(2)})`,
         },
       },
       { returnDocument: 'after' }
@@ -494,15 +615,10 @@ export async function matchUserLimitOrders(userId) {
 
     if (claimed.type === 'buy') {
       const priceDiffRefund = round2(tx.totalAmount - executionTotal);
-      await User.findOneAndUpdate(
-        { _id: claimed.userId, reservedCash: { $gte: tx.totalAmount } },
-        {
-          $inc: {
-            reservedCash: -tx.totalAmount,
-            ...(priceDiffRefund > 0 ? { cashBalance: priceDiffRefund } : {}),
-          },
-        }
-      );
+      await releaseReservedCash(claimed.userId, tx.totalAmount, { refundToCash: false });
+      if (priceDiffRefund > 0) {
+        await creditCash(claimed.userId, priceDiffRefund);
+      }
       await applyBuyToHolding(claimed.userId, claimed.symbol, claimed.quantity, executionTotal);
     } else {
       const realizedPnl = await settleReservedSellHolding(
@@ -513,7 +629,7 @@ export async function matchUserLimitOrders(userId) {
       );
       claimed.realizedPnl = realizedPnl;
       await claimed.save();
-      await User.findByIdAndUpdate(claimed.userId, { $inc: { cashBalance: executionTotal } });
+      await creditCash(claimed.userId, executionTotal);
     }
     settled.push(claimed);
   }

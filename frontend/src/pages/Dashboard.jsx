@@ -183,9 +183,9 @@ export default function Dashboard() {
                         <button
                           type="button"
                           onMouseDown={() => selectSymbol(item.symbol)}
-                          className="w-full px-4 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          className="w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                         >
-                          <div>
+                          <div className="min-w-0 flex-1 truncate">
                             <span className="font-semibold text-sm text-slate-900 dark:text-white">
                               {item.symbol}
                             </span>
@@ -193,7 +193,7 @@ export default function Dashboard() {
                               {item.name}
                             </span>
                           </div>
-                          <span className="text-[11px] font-medium text-slate-400">
+                          <span className="text-[11px] font-medium text-slate-400 shrink-0">
                             {item.exchange}
                           </span>
                         </button>

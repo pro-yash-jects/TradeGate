@@ -85,7 +85,9 @@ export default function StockCard({ symbol, data }) {
       ? 'TwelveData Live'
       : data?.source === 'finnhub'
         ? 'Finnhub Live'
-        : 'Simulated Market Feed';
+        : data?.source === 'yahoo'
+          ? 'Live Market Feed'
+          : 'Simulated Market Feed';
 
   return (
     <section
@@ -104,7 +106,16 @@ export default function StockCard({ symbol, data }) {
                 {data.exchange}
               </span>
             )}
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                data?.source && data.source !== 'simulated'
+                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {data?.source && data.source !== 'simulated' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              )}
               {sourceLabel}
             </span>
             {token && (

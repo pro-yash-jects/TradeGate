@@ -71,6 +71,7 @@ export function evaluateOrderRisk({
 
   let effectivePrice = round2(marketPrice);
   let limitResting = false;
+  let marketableLimitNote = '';
 
   if (orderType === 'limit') {
     if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
@@ -79,16 +80,16 @@ export function evaluateOrderRisk({
     const cleanLimit = round2(limitPrice);
     if (type === 'buy') {
       if (cleanLimit >= marketPrice) {
-        // Immediately marketable limit buy executes at current market price
         effectivePrice = round2(marketPrice);
+        marketableLimitNote = `Marketable limit buy (limit ${formatUsd(cleanLimit)} >= market ${formatUsd(marketPrice)}) filled at ${formatUsd(effectivePrice)}`;
       } else {
         effectivePrice = cleanLimit;
         limitResting = true;
       }
     } else if (type === 'sell') {
       if (cleanLimit <= marketPrice) {
-        // Immediately marketable limit sell executes at current market price
         effectivePrice = round2(marketPrice);
+        marketableLimitNote = `Marketable limit sell (limit ${formatUsd(cleanLimit)} <= market ${formatUsd(marketPrice)}) filled at ${formatUsd(effectivePrice)}`;
       } else {
         effectivePrice = cleanLimit;
         limitResting = true;
@@ -114,7 +115,7 @@ export function evaluateOrderRisk({
       pendingKind: 'limit',
       effectivePrice,
       totalAmount,
-      gateReason: `Limit ${type} queued: waiting for market ${comparator} ${formatUsd(effectivePrice)} (current ${formatUsd(marketPrice)})`,
+      gateReason: `Resting limit ${type} queued: waiting for market ${comparator} ${formatUsd(effectivePrice)} (submitted at ${formatUsd(marketPrice)})`,
     };
   }
 
@@ -125,7 +126,9 @@ export function evaluateOrderRisk({
       pendingKind: 'compliance',
       effectivePrice,
       totalAmount,
-      gateReason: 'Compliance Gate active: all orders require administrator approval',
+      gateReason: marketableLimitNote
+        ? `Compliance Gate active (${marketableLimitNote})`
+        : 'Compliance Gate active: all orders require administrator approval',
     };
   }
 
@@ -136,7 +139,9 @@ export function evaluateOrderRisk({
       pendingKind: 'compliance',
       effectivePrice,
       totalAmount,
-      gateReason: `Compliance Gate: notional ${formatUsd(totalAmount)} exceeds ${formatUsd(policy.autoApproveMaxNotional)} auto-approval limit`,
+      gateReason: marketableLimitNote
+        ? `Compliance Gate: ${marketableLimitNote}; notional ${formatUsd(totalAmount)} exceeds ${formatUsd(policy.autoApproveMaxNotional)}`
+        : `Compliance Gate: notional ${formatUsd(totalAmount)} exceeds ${formatUsd(policy.autoApproveMaxNotional)} auto-approval limit`,
     };
   }
 
@@ -146,6 +151,6 @@ export function evaluateOrderRisk({
     pendingKind: 'none',
     effectivePrice,
     totalAmount,
-    gateReason: 'Auto-executed within TradeGate risk limits',
+    gateReason: marketableLimitNote || 'Auto-executed within TradeGate risk limits',
   };
 }

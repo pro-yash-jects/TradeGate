@@ -21,13 +21,13 @@ services:
       PORT: 3000
       MONGO_URI: mongodb://mongo:27017/tradegate
       JWT_SECRET: ${JWT_SECRET:-tradegate-docker-dev-secret-change-in-prod}
-      FRONTEND: http://localhost:8080,http://localhost:5173
+      FRONTEND: http://localhost:4080,http://localhost:8080,http://localhost:5173
       MARKET_PROVIDER: ${MARKET_PROVIDER:-auto}
       TWELVE_KEY: ${TWELVE_KEY:-}
       FINNHUB_KEY: ${FINNHUB_KEY:-}
       AUTO_SEED: "true"
     ports:
-      - "3000:3000"
+      - "4000:3000"
 
   frontend:
     build:
@@ -38,7 +38,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "8080:80"
+      - "4080:80"
 
 volumes:
   tradegate_mongo_data:

@@ -365,7 +365,11 @@ export default function AdminPanel() {
                         {formatDateTime(tx.createdAt)}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        {tx.status === 'pending' ? (
+                        {tx.status === 'pending' && tx.pendingKind === 'limit' ? (
+                          <span className="inline-block px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[11px] font-medium">
+                            Awaiting Limit Trigger
+                          </span>
+                        ) : tx.status === 'pending' ? (
                           <div className="inline-flex gap-2">
                             <button
                               type="button"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   RefreshCw,
+  Search,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -22,8 +23,10 @@ const STATUS_TABS = [
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
+const QUICK_TICKERS = ['AAPL', 'NVDA', 'MSFT', 'GOOGL', 'AMZN', 'TSLA', 'META', 'SPY'];
+
 export default function Transactions() {
-  const { refreshUser } = useAuth();
+  const { refreshUser, watchlist } = useAuth();
   const [searchParams] = useSearchParams();
 
   const [transactions, setTransactions] = useState([]);
@@ -33,7 +36,6 @@ export default function Transactions() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Order ticket state
   const [form, setForm] = useState(() => ({
     symbol: (searchParams.get('symbol') || 'AAPL').toUpperCase(),
     side: searchParams.get('side') === 'sell' ? 'sell' : 'buy',
@@ -41,9 +43,16 @@ export default function Transactions() {
     quantity: '5',
     limitPrice: '',
   }));
+
+  // Symbol search autocomplete state
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
   const [liveQuote, setLiveQuote] = useState(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Filters & dialogs
   const [statusFilter, setStatusFilter] = useState('all');
@@ -72,7 +81,6 @@ export default function Transactions() {
     loadTradingData();
   }, [loadTradingData]);
 
-  // Sync URL query params if navigated from StockCard / HoldingsTable
   useEffect(() => {
     const qSym = searchParams.get('symbol');
     const qSide = searchParams.get('side');
@@ -85,27 +93,59 @@ export default function Transactions() {
     }
   }, [searchParams]);
 
-  // Debounced live quote lookup for the order ticket symbol
+  // Autocomplete symbol/company search inside Order Ticket
   useEffect(() => {
-    const sym = form.symbol.trim().toUpperCase();
-    if (!sym || !/^[A-Z]{1,6}(\.[A-Z]{1,2})?$/.test(sym)) {
-      setLiveQuote(null);
+    const q = form.symbol.trim();
+    if (!q || !showSuggestions) {
+      setSuggestions([]);
       return;
     }
 
     const timer = setTimeout(async () => {
+      try {
+        const res = await api.get(`/stocks/search?q=${encodeURIComponent(q)}`);
+        setSuggestions(res.data?.results || []);
+      } catch {
+        setSuggestions([]);
+      }
+    }, 150);
+
+    return () => clearTimeout(timer);
+  }, [form.symbol, showSuggestions]);
+
+  // Debounced live quote lookup for the order ticket symbol
+  useEffect(() => {
+    const sym = form.symbol.trim().toUpperCase();
+    if (!sym || !/^[A-Z]{1,6}([.-][A-Z]{1,2})?$/.test(sym)) {
+      setLiveQuote(null);
+      setQuoteError('');
+      return;
+    }
+
+    let active = true;
+    const timer = setTimeout(async () => {
       setQuoteLoading(true);
+      setQuoteError('');
       try {
         const res = await api.get(`/stocks/search/${encodeURIComponent(sym)}`);
-        setLiveQuote(res.data);
-      } catch {
-        setLiveQuote(null);
+        if (active) {
+          setLiveQuote(res.data);
+          setQuoteError('');
+        }
+      } catch (err) {
+        if (active) {
+          setLiveQuote(null);
+          setQuoteError(getApiErrorMessage(err, `Ticker "${sym}" not found.`));
+        }
       } finally {
-        setQuoteLoading(false);
+        if (active) setQuoteLoading(false);
       }
     }, 220);
 
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [form.symbol]);
 
   const ownedHolding = useMemo(() => {
@@ -116,11 +156,29 @@ export default function Transactions() {
   const availableCash = portfolio?.cashBalance ?? 0;
   const availableShares = ownedHolding?.quantity ?? 0;
   const qtyNum = Math.max(0, Math.floor(Number(form.quantity) || 0));
+  const parsedLimit = Number(form.limitPrice);
 
-  const effectiveUnitPrice =
-    form.orderType === 'limit'
-      ? Number(form.limitPrice) || liveQuote?.price || 0
-      : liveQuote?.price || 0;
+  const isRestingLimit = useMemo(() => {
+    if (form.orderType !== 'limit' || !liveQuote?.price || !Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+      return false;
+    }
+    return form.side === 'buy' ? parsedLimit < liveQuote.price : parsedLimit > liveQuote.price;
+  }, [form.orderType, form.side, parsedLimit, liveQuote]);
+
+  const isMarketableLimit = useMemo(() => {
+    if (form.orderType !== 'limit' || !liveQuote?.price || !Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+      return false;
+    }
+    return form.side === 'buy' ? parsedLimit >= liveQuote.price : parsedLimit <= liveQuote.price;
+  }, [form.orderType, form.side, parsedLimit, liveQuote]);
+
+  // Match backend evaluateOrderRisk effectivePrice exactly
+  const effectiveUnitPrice = useMemo(() => {
+    if (form.orderType !== 'limit') return liveQuote?.price || 0;
+    if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) return liveQuote?.price || 0;
+    if (!liveQuote?.price) return parsedLimit;
+    return isRestingLimit ? parsedLimit : liveQuote.price;
+  }, [form.orderType, parsedLimit, liveQuote, isRestingLimit]);
 
   const estimatedTotal = Math.round(qtyNum * effectiveUnitPrice * 100) / 100;
 
@@ -129,6 +187,13 @@ export default function Transactions() {
       return {
         tone: 'red',
         text: 'Trading is currently halted by TradeGate Risk Operations.',
+        requiresConfirm: false,
+      };
+    }
+    if (quoteError) {
+      return {
+        tone: 'red',
+        text: quoteError,
         requiresConfirm: false,
       };
     }
@@ -164,25 +229,33 @@ export default function Transactions() {
       };
     }
 
-    const isRestingLimit =
-      form.orderType === 'limit' &&
-      liveQuote?.price &&
-      ((form.side === 'buy' && Number(form.limitPrice) < liveQuote.price) ||
-        (form.side === 'sell' && Number(form.limitPrice) > liveQuote.price));
-
     if (isRestingLimit) {
+      const dir = form.side === 'buy' ? 'drops to ≤' : 'rises to ≥';
       return {
         tone: 'amber',
-        text: `Resting Limit Order: reserves ${form.side === 'buy' ? formatCurrency(estimatedTotal) : `${qtyNum} shares`} until price reaches ${formatCurrency(Number(form.limitPrice))}.`,
+        text: `Resting Limit Order: queues in Pending (${form.side === 'buy' ? formatCurrency(estimatedTotal) : `${qtyNum} shares`} in escrow) and fills when ${form.symbol} ${dir} ${formatCurrency(parsedLimit)}.`,
         requiresConfirm: false,
       };
     }
 
-    if (policy && (policy.gateAllOrders || estimatedTotal > policy.autoApproveMaxNotional)) {
+    const gated = policy && (policy.gateAllOrders || estimatedTotal > policy.autoApproveMaxNotional);
+    if (gated) {
       return {
         tone: 'amber',
-        text: `Compliance Gate Hold: exceeds ${formatCurrency(policy.autoApproveMaxNotional)} auto-execution limit. Funds/shares will lock in escrow until Admin review.`,
+        text: `${isMarketableLimit ? `Marketable limit (${formatCurrency(parsedLimit)} vs live ${formatCurrency(liveQuote.price)}) · ` : ''}Compliance Gate Hold: exceeds ${formatCurrency(policy.autoApproveMaxNotional)} auto-execution limit and queues for Admin approval.`,
         requiresConfirm: true,
+      };
+    }
+
+    if (isMarketableLimit) {
+      const hint =
+        form.side === 'buy'
+          ? `Set limit below ${formatCurrency(liveQuote.price)} to queue a resting buy order.`
+          : `Set limit above ${formatCurrency(liveQuote.price)} to queue a resting sell order.`;
+      return {
+        tone: 'amber',
+        text: `Marketable Limit: your ${formatCurrency(parsedLimit)} ${form.side} limit meets live market (${formatCurrency(liveQuote.price)}), so it executes immediately at ${formatCurrency(liveQuote.price)}. ${hint}`,
+        requiresConfirm: false,
       };
     }
 
@@ -191,9 +264,25 @@ export default function Transactions() {
       text: `Instant Execution: within auto-approval limit (${formatCurrency(policy?.autoApproveMaxNotional ?? 10000)}).`,
       requiresConfirm: false,
     };
-  }, [policy, qtyNum, effectiveUnitPrice, form, estimatedTotal, availableCash, availableShares, liveQuote]);
+  }, [
+    policy,
+    quoteError,
+    qtyNum,
+    effectiveUnitPrice,
+    form.side,
+    form.symbol,
+    estimatedTotal,
+    availableCash,
+    availableShares,
+    isRestingLimit,
+    isMarketableLimit,
+    parsedLimit,
+    liveQuote,
+  ]);
 
   const executeOrderSubmit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     setSuccess('');
@@ -223,12 +312,14 @@ export default function Transactions() {
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to submit order.'));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleOrderFormSubmit = (e) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError('');
     setSuccess('');
 
@@ -242,6 +333,16 @@ export default function Transactions() {
     }
 
     executeOrderSubmit();
+  };
+
+  const handleSelectSymbol = (sym) => {
+    const clean = sym.toUpperCase();
+    setShowSuggestions(false);
+    setForm((prev) => ({
+      ...prev,
+      symbol: clean,
+      limitPrice: '',
+    }));
   };
 
   const handleQuickSize = (fraction) => {
@@ -280,6 +381,11 @@ export default function Transactions() {
     }
   };
 
+  const quickSymbolChips = useMemo(() => {
+    const owned = (portfolio?.holdings || []).map((h) => h.symbol);
+    return [...new Set([...owned, ...watchlist, ...QUICK_TICKERS])].slice(0, 10);
+  }, [portfolio, watchlist]);
+
   const filteredTransactions = useMemo(() => {
     const symQuery = symbolFilter.trim().toUpperCase();
     return transactions.filter((tx) => {
@@ -290,13 +396,26 @@ export default function Transactions() {
   }, [transactions, statusFilter, symbolFilter]);
 
   const exportCsv = () => {
-    const header = ['Date', 'Side', 'OrderType', 'Symbol', 'Quantity', 'Price', 'Total', 'Status', 'RealizedPnL', 'GateReason'];
+    const header = [
+      'Date',
+      'Side',
+      'OrderType',
+      'Symbol',
+      'Quantity',
+      'LimitPrice',
+      'FillPrice',
+      'Total',
+      'Status',
+      'RealizedPnL',
+      'GateReason',
+    ];
     const rows = filteredTransactions.map((tx) => [
       tx.createdAt || '',
       tx.type,
       tx.orderType || 'market',
       tx.symbol,
       tx.quantity,
+      tx.limitPrice ?? '',
       tx.price,
       tx.totalAmount,
       tx.status,
@@ -333,7 +452,7 @@ export default function Transactions() {
             Order Execution &amp; Ledger
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Market &amp; limit orders evaluated through the TradeGate pre-trade risk engine.
+            Search any stock symbol, place market or limit orders, and inspect pre-trade risk routing.
           </p>
         </div>
 
@@ -376,8 +495,8 @@ export default function Transactions() {
       )}
 
       {/* Order Ticket */}
-      <section className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+      <section className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Order Ticket</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -385,7 +504,7 @@ export default function Transactions() {
                 ? `${liveQuote.name} (${liveQuote.symbol}) · Live Market ${formatCurrency(liveQuote.price)}`
                 : quoteLoading
                   ? 'Fetching authoritative quote...'
-                  : 'Enter a ticker symbol to fetch market quote'}
+                  : quoteError || 'Search a ticker or company name below'}
             </p>
           </div>
 
@@ -397,6 +516,34 @@ export default function Transactions() {
               </span>
             </div>
           )}
+        </div>
+
+        {/* Quick ticker chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-slate-400 mr-1">Quick Pick:</span>
+          {quickSymbolChips.map((sym) => {
+            const active = form.symbol.trim().toUpperCase() === sym;
+            const holding = portfolio?.holdings?.find((h) => h.symbol === sym);
+            return (
+              <button
+                key={sym}
+                type="button"
+                onClick={() => handleSelectSymbol(sym)}
+                className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500/40'
+                }`}
+              >
+                <span>{sym}</span>
+                {holding && (
+                  <span className={`text-[10px] font-mono-num ${active ? 'text-emerald-100' : 'text-emerald-500'}`}>
+                    ({holding.quantity})
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <form onSubmit={handleOrderFormSubmit} className="space-y-4">
@@ -455,7 +602,15 @@ export default function Transactions() {
                     setForm((p) => ({
                       ...p,
                       orderType: 'limit',
-                      limitPrice: p.limitPrice || (liveQuote?.price ? String(liveQuote.price) : ''),
+                      limitPrice:
+                        p.limitPrice ||
+                        (liveQuote?.price
+                          ? String(
+                              p.side === 'buy'
+                                ? (liveQuote.price * 0.99).toFixed(2)
+                                : (liveQuote.price * 1.01).toFixed(2)
+                            )
+                          : ''),
                     }))
                   }
                   className={`flex-1 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
@@ -469,23 +624,65 @@ export default function Transactions() {
               </div>
             </div>
 
-            {/* Symbol */}
-            <div>
+            {/* Symbol Search & Autocomplete */}
+            <div className="relative">
               <label
                 htmlFor="order-symbol"
                 className="block text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
               >
-                Symbol
+                Search Stock / Symbol
               </label>
-              <input
-                id="order-symbol"
-                type="text"
-                required
-                value={form.symbol}
-                onChange={(e) => setForm((p) => ({ ...p, symbol: e.target.value.toUpperCase() }))}
-                placeholder="AAPL"
-                className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
-              />
+              <div className="relative">
+                <Search
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  id="order-symbol"
+                  type="text"
+                  required
+                  autoComplete="off"
+                  value={form.symbol}
+                  onFocus={() => setShowSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowSuggestions(false), 160)}
+                  onChange={(e) => {
+                    setForm((p) => ({ ...p, symbol: e.target.value.toUpperCase() }));
+                    setShowSuggestions(true);
+                  }}
+                  placeholder="AAPL or Apple..."
+                  className="w-full bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                />
+              </div>
+
+              {showSuggestions && suggestions.length > 0 && (
+                <ul
+                  role="listbox"
+                  aria-label="Stock search suggestions"
+                  className="absolute z-30 left-0 right-0 sm:min-w-[260px] mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl overflow-hidden max-h-60 overflow-y-auto"
+                >
+                  {suggestions.map((item) => (
+                    <li key={item.symbol}>
+                      <button
+                        type="button"
+                        onMouseDown={() => handleSelectSymbol(item.symbol)}
+                        className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1 truncate">
+                          <span className="font-semibold text-xs text-slate-900 dark:text-white">
+                            {item.symbol}
+                          </span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400 ml-2">
+                            {item.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-400 shrink-0">
+                          {item.exchange}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* Quantity */}
@@ -561,7 +758,7 @@ export default function Transactions() {
             <div className="flex items-end">
               <button
                 type="submit"
-                disabled={submitting || !qtyNum || policy?.tradingHalted}
+                disabled={submitting || !qtyNum || !liveQuote || Boolean(quoteError) || policy?.tradingHalted}
                 className={`w-full py-2.5 rounded-xl font-semibold text-sm text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   form.side === 'buy'
                     ? 'bg-emerald-600 hover:bg-emerald-500'
@@ -706,7 +903,12 @@ export default function Transactions() {
                       {tx.quantity}
                     </td>
                     <td className="px-4 py-3.5 text-right font-mono-num text-slate-700 dark:text-slate-200">
-                      {formatCurrency(tx.price)}
+                      <div>{formatCurrency(tx.price)}</div>
+                      {tx.orderType === 'limit' && tx.limitPrice && (
+                        <div className="text-[11px] text-slate-400">
+                          Limit {formatCurrency(tx.limitPrice)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3.5 text-right font-mono-num font-semibold text-slate-900 dark:text-white">
                       <div>{formatCurrency(tx.totalAmount)}</div>

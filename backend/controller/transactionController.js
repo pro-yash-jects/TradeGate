@@ -9,6 +9,7 @@ import {
 } from '../services/tradingService.js';
 
 export const getMyTransactions = async (req, res) => {
+  await matchUserLimitOrders(req.user.id).catch(() => {});
   const { status, symbol, limit = 100 } = req.validated?.query || {};
   const filter = { userId: req.user.id };
   if (status && status !== 'all') filter.status = status;
@@ -22,6 +23,7 @@ export const getMyTransactions = async (req, res) => {
 };
 
 export const getPortfolio = async (req, res) => {
+  await matchUserLimitOrders(req.user.id).catch(() => {});
   const portfolio = await getPortfolioSummary(req.user.id);
   res.status(200).json(portfolio);
 };

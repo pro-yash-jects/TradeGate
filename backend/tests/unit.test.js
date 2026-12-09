@@ -8,6 +8,8 @@ import {
   normalizeFinnhubQuote,
   normalizeSymbol,
   normalizeTwelveDataQuote,
+  normalizeYahooHistory,
+  normalizeYahooQuote,
   searchTickers,
   setMarketHttpClient,
 } from '../services/marketDataService.js';
@@ -58,6 +60,48 @@ test('marketDataService normalizes TwelveData and Finnhub payloads accurately', 
   assert.equal(fh.source, 'finnhub');
 
   assert.equal(normalizeFinnhubQuote('BAD', { c: 0, h: 0, l: 0 }), null);
+
+  const yahooPayload = {
+    chart: {
+      result: [
+        {
+          meta: {
+            symbol: 'META',
+            shortName: 'Meta Platforms, Inc.',
+            fullExchangeName: 'NasdaqGS',
+            regularMarketPrice: 660.62,
+            regularMarketDayHigh: 669.3,
+            regularMarketDayLow: 655.2,
+            regularMarketVolume: 16800672,
+            regularMarketTime: 1796763601,
+          },
+          timestamp: [1796653800, 1796740200],
+          indicators: {
+            quote: [
+              {
+                open: [638.06, 659.97],
+                high: [659.18, 669.3],
+                low: [637.32, 655.2],
+                close: [650.6, 660.62],
+                volume: [15804100, 16818800],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const yq = normalizeYahooQuote('META', yahooPayload);
+  assert.equal(yq.price, 660.62);
+  assert.equal(yq.previousClose, 650.6);
+  assert.equal(yq.change, 10.02);
+  assert.equal(yq.changePercent, 1.54);
+  assert.equal(yq.exchange, 'NASDAQ');
+  assert.equal(yq.source, 'yahoo');
+
+  const yh = normalizeYahooHistory(yahooPayload, 10);
+  assert.equal(yh.length, 2);
+  assert.equal(yh[1].price, 660.62);
 });
 
 test('marketDataService coalesces concurrent requests and caches quotes', async () => {
@@ -136,12 +180,40 @@ test('marketDataService falls back to realistic simulated quote & history when u
   }
 });
 
-test('searchTickers matches company names, symbols, and unknown valid tickers', () => {
-  const nvidiaMatches = searchTickers('nvidia');
-  assert.ok(nvidiaMatches.some((item) => item.symbol === 'NVDA'));
+test('marketDataService throws 404 when live provider reports symbol not found', async () => {
+  clearMarketCache();
+  const prevProvider = process.env.MARKET_PROVIDER;
+  process.env.MARKET_PROVIDER = 'yahoo';
 
-  const customMatches = searchTickers('SNOW');
-  assert.equal(customMatches[0].symbol, 'SNOW');
+  setMarketHttpClient({
+    async get() {
+      const err = new Error('Not Found');
+      err.response = { status: 404 };
+      throw err;
+    },
+  });
+
+  try {
+    await assert.rejects(() => getQuote('ZZZZZ'), { statusCode: 404, code: 'SYMBOL_NOT_FOUND' });
+  } finally {
+    setMarketHttpClient(null);
+    clearMarketCache();
+    process.env.MARKET_PROVIDER = prevProvider;
+  }
+});
+
+test('searchTickers matches company names, symbols, and unknown valid tickers', async () => {
+  const prevProvider = process.env.MARKET_PROVIDER;
+  process.env.MARKET_PROVIDER = 'simulated';
+  try {
+    const nvidiaMatches = await searchTickers('nvidia');
+    assert.ok(nvidiaMatches.some((item) => item.symbol === 'NVDA'));
+
+    const customMatches = await searchTickers('SNOW');
+    assert.equal(customMatches[0].symbol, 'SNOW');
+  } finally {
+    process.env.MARKET_PROVIDER = prevProvider;
+  }
 });
 
 test('evaluateOrderRisk enforces halt, notional gate, and limit marketability', () => {

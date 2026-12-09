@@ -36,13 +36,15 @@ export const TICKER_UNIVERSE = [
 export const MOVER_SYMBOLS = ['AAPL', 'NVDA', 'MSFT', 'GOOGL', 'AMZN', 'TSLA', 'META', 'SPY'];
 
 const UNIVERSE_MAP = new Map(TICKER_UNIVERSE.map((t) => [t.symbol, t]));
-const SYMBOL_REGEX = /^[A-Z]{1,6}(\.[A-Z]{1,2})?$/;
+const SYMBOL_REGEX = /^[A-Z]{1,6}([.-][A-Z]{1,2})?$/;
 
 const QUOTE_TTL_MS = 20_000;
 const HISTORY_TTL_MS = 180_000;
+const SEARCH_TTL_MS = 120_000;
 
 const quoteCache = new Map();
 const historyCache = new Map();
+const searchCache = new Map();
 const inFlightQuotes = new Map();
 const inFlightHistory = new Map();
 
@@ -55,6 +57,7 @@ export function setMarketHttpClient(customClient) {
 export function clearMarketCache() {
   quoteCache.clear();
   historyCache.clear();
+  searchCache.clear();
   inFlightQuotes.clear();
   inFlightHistory.clear();
 }
@@ -94,25 +97,38 @@ function getMetadata(symbol) {
   };
 }
 
+function normalizeExchangeName(rawExchange, fallback) {
+  const val = String(rawExchange || '').toUpperCase();
+  if (val.includes('NMS') || val.includes('NGM') || val.includes('NCM') || val.includes('NASDAQ')) {
+    return 'NASDAQ';
+  }
+  if (val.includes('NYQ') || val === 'NYSE') return 'NYSE';
+  if (val.includes('PCX') || val.includes('ASE') || val.includes('ARCA')) return 'NYSE Arca';
+  return rawExchange || fallback;
+}
+
 export function getActiveProviderMode() {
   const configured = (process.env.MARKET_PROVIDER || 'auto').toLowerCase();
   if (configured === 'simulated') return 'simulated';
-  if (configured === 'twelvedata') return process.env.TWELVE_KEY ? 'twelvedata' : 'simulated';
-  if (configured === 'finnhub') return process.env.FINNHUB_KEY ? 'finnhub' : 'simulated';
+  if (configured === 'yahoo') return 'yahoo';
+  if (configured === 'twelvedata') return process.env.TWELVE_KEY ? 'twelvedata' : 'yahoo';
+  if (configured === 'finnhub') return process.env.FINNHUB_KEY ? 'finnhub' : 'yahoo';
   if (process.env.TWELVE_KEY) return 'twelvedata';
   if (process.env.FINNHUB_KEY) return 'finnhub';
-  return 'simulated';
+  return 'yahoo';
 }
 
 export function generateSimulatedQuote(rawSymbol, nowMs = Date.now()) {
   const symbol = normalizeSymbol(rawSymbol);
   const meta = getMetadata(symbol);
   const h = hashString(symbol);
-  // Deterministic 20-second bucket so prices tick subtly without wild jumps
   const bucket = Math.floor(nowMs / 20_000);
   const dayBucket = Math.floor(nowMs / 86_400_000);
 
-  const dayDrift = (seededUnit(h + dayBucket) - 0.48) * 0.036;
+  let dayDrift = (seededUnit(h + dayBucket) - 0.48) * 0.036;
+  if (Math.abs(dayDrift) < 0.003) {
+    dayDrift = dayDrift >= 0 ? 0.0045 : -0.0045;
+  }
   const microTick = (seededUnit(h + bucket) - 0.5) * 0.008;
   const previousClose = round2(meta.basePrice * (1 + (seededUnit(h + dayBucket - 1) - 0.5) * 0.02));
   const price = round2(Math.max(1, previousClose * (1 + dayDrift + microTick)));
@@ -149,7 +165,6 @@ export function generateSimulatedHistory(rawSymbol, days = 30, currentPriceOverr
   const count = Math.min(Math.max(Number(days) || 30, 5), 365);
   const targetEndPrice = currentPriceOverride || generateSimulatedQuote(symbol).price;
 
-  // Generate random walk backwards/forwards then anchor final bar to current price
   const rawCloses = [meta.basePrice];
   for (let i = 1; i < count; i += 1) {
     const step = (seededUnit(h + i * 31) - 0.485) * 0.032;
@@ -243,20 +258,169 @@ export function normalizeFinnhubQuote(symbol, data) {
   };
 }
 
+export function normalizeYahooQuote(symbol, payload) {
+  const result = payload?.chart?.result?.[0];
+  const meta = result?.meta;
+  if (!meta) return null;
+
+  const timestamps = result.timestamp || [];
+  const quoteBar = result.indicators?.quote?.[0] || {};
+  const closes = quoteBar.close || [];
+  const opens = quoteBar.open || [];
+  const highs = quoteBar.high || [];
+  const lows = quoteBar.low || [];
+  const volumes = quoteBar.volume || [];
+
+  const validIndices = [];
+  for (let i = 0; i < closes.length; i += 1) {
+    if (Number.isFinite(closes[i])) {
+      validIndices.push(i);
+    }
+  }
+
+  const lastIdx = validIndices.length > 0 ? validIndices[validIndices.length - 1] : -1;
+  const prevIdx = validIndices.length > 1 ? validIndices[validIndices.length - 2] : -1;
+
+  const rawPrice = Number.isFinite(meta.regularMarketPrice)
+    ? meta.regularMarketPrice
+    : lastIdx >= 0
+      ? closes[lastIdx]
+      : null;
+
+  if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null;
+  const price = round2(rawPrice);
+
+  let previousClose = Number.isFinite(meta.previousClose) ? round2(meta.previousClose) : null;
+  if (previousClose === null && lastIdx >= 0) {
+    const marketDate = meta.regularMarketTime
+      ? new Date(meta.regularMarketTime * 1000).toISOString().slice(0, 10)
+      : null;
+    const lastBarDate = timestamps[lastIdx]
+      ? new Date(timestamps[lastIdx] * 1000).toISOString().slice(0, 10)
+      : null;
+
+    if (prevIdx >= 0 && (!marketDate || marketDate === lastBarDate)) {
+      previousClose = round2(closes[prevIdx]);
+    } else {
+      previousClose = round2(closes[lastIdx]);
+    }
+  }
+  if (previousClose === null) {
+    previousClose = Number.isFinite(meta.chartPreviousClose) ? round2(meta.chartPreviousClose) : price;
+  }
+
+  const change = round2(price - previousClose);
+  const changePercent = previousClose > 0 ? round2((change / previousClose) * 100) : 0;
+
+  const open = lastIdx >= 0 && Number.isFinite(opens[lastIdx]) ? round2(opens[lastIdx]) : price;
+  const high = Number.isFinite(meta.regularMarketDayHigh)
+    ? round2(meta.regularMarketDayHigh)
+    : lastIdx >= 0 && Number.isFinite(highs[lastIdx])
+      ? round2(highs[lastIdx])
+      : price;
+  const low = Number.isFinite(meta.regularMarketDayLow)
+    ? round2(meta.regularMarketDayLow)
+    : lastIdx >= 0 && Number.isFinite(lows[lastIdx])
+      ? round2(lows[lastIdx])
+      : price;
+  const volume = Number.isFinite(meta.regularMarketVolume)
+    ? Number(meta.regularMarketVolume)
+    : lastIdx >= 0 && Number.isFinite(volumes[lastIdx])
+      ? Number(volumes[lastIdx])
+      : 0;
+
+  const known = getMetadata(symbol);
+  return {
+    symbol,
+    name: meta.shortName || meta.longName || known.name,
+    exchange: normalizeExchangeName(meta.fullExchangeName || meta.exchangeName, known.exchange),
+    sector: known.sector,
+    price,
+    change,
+    changePercent,
+    open,
+    high,
+    low,
+    previousClose,
+    volume,
+    source: 'yahoo',
+    updatedAt: meta.regularMarketTime
+      ? new Date(meta.regularMarketTime * 1000).toISOString()
+      : new Date().toISOString(),
+  };
+}
+
+export function normalizeYahooHistory(payload, maxPoints = 30) {
+  const result = payload?.chart?.result?.[0];
+  const timestamps = result?.timestamp;
+  const quoteBar = result?.indicators?.quote?.[0];
+  if (!Array.isArray(timestamps) || !quoteBar?.close) return null;
+
+  const points = [];
+  for (let i = 0; i < timestamps.length; i += 1) {
+    const closeVal = quoteBar.close[i];
+    if (!Number.isFinite(closeVal)) continue;
+    const close = round2(closeVal);
+    points.push({
+      date: new Date(timestamps[i] * 1000).toISOString().slice(0, 10),
+      open: Number.isFinite(quoteBar.open?.[i]) ? round2(quoteBar.open[i]) : close,
+      high: Number.isFinite(quoteBar.high?.[i]) ? round2(quoteBar.high[i]) : close,
+      low: Number.isFinite(quoteBar.low?.[i]) ? round2(quoteBar.low[i]) : close,
+      close,
+      price: close,
+      volume: Number.isFinite(quoteBar.volume?.[i]) ? Number(quoteBar.volume[i]) : 0,
+    });
+  }
+
+  if (points.length === 0) return null;
+  return points.slice(-maxPoints);
+}
+
 async function fetchLiveQuote(symbol, provider) {
   if (provider === 'twelvedata') {
     const resp = await httpClient.get('https://api.twelvedata.com/quote', {
       params: { symbol, apikey: process.env.TWELVE_KEY },
       timeout: 5000,
     });
-    return normalizeTwelveDataQuote(symbol, resp.data);
+    const parsed = normalizeTwelveDataQuote(symbol, resp.data);
+    if (parsed) return parsed;
+    if (resp.data?.code === 400 || resp.data?.code === 404) {
+      throw new AppError(`Ticker symbol "${symbol}" not found`, 404, 'SYMBOL_NOT_FOUND');
+    }
   }
   if (provider === 'finnhub') {
     const resp = await httpClient.get('https://finnhub.io/api/v1/quote', {
       params: { symbol, token: process.env.FINNHUB_KEY },
       timeout: 5000,
     });
-    return normalizeFinnhubQuote(symbol, resp.data);
+    const parsed = normalizeFinnhubQuote(symbol, resp.data);
+    if (parsed) return parsed;
+  }
+  if (provider === 'yahoo' || provider === 'twelvedata' || provider === 'finnhub') {
+    try {
+      const resp = await httpClient.get(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`,
+        {
+          params: { range: '5d', interval: '1d' },
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 6000,
+        }
+      );
+      if (resp.data?.chart?.error) {
+        throw new AppError(`Ticker symbol "${symbol}" not found`, 404, 'SYMBOL_NOT_FOUND');
+      }
+      const parsed = normalizeYahooQuote(symbol, resp.data);
+      if (!parsed) {
+        throw new AppError(`Ticker symbol "${symbol}" not found`, 404, 'SYMBOL_NOT_FOUND');
+      }
+      return parsed;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      if (err.response?.status === 404 || err.response?.data?.chart?.error) {
+        throw new AppError(`Ticker symbol "${symbol}" not found`, 404, 'SYMBOL_NOT_FOUND');
+      }
+      throw err;
+    }
   }
   return null;
 }
@@ -273,23 +437,39 @@ async function fetchLiveHistory(symbol, days, provider) {
       timeout: 6000,
     });
     const values = resp.data?.values;
-    if (!Array.isArray(values) || values.length === 0) return null;
-    return values
-      .slice()
-      .reverse()
-      .map((bar) => {
-        const close = round2(parseFloat(bar.close));
-        return {
-          date: String(bar.datetime).slice(0, 10),
-          open: round2(parseFloat(bar.open || close)),
-          high: round2(parseFloat(bar.high || close)),
-          low: round2(parseFloat(bar.low || close)),
-          close,
-          price: close,
-          volume: Number(bar.volume) || 0,
-        };
-      });
+    if (Array.isArray(values) && values.length > 0) {
+      return values
+        .slice()
+        .reverse()
+        .map((bar) => {
+          const close = round2(parseFloat(bar.close));
+          return {
+            date: String(bar.datetime).slice(0, 10),
+            open: round2(parseFloat(bar.open || close)),
+            high: round2(parseFloat(bar.high || close)),
+            low: round2(parseFloat(bar.low || close)),
+            close,
+            price: close,
+            volume: Number(bar.volume) || 0,
+          };
+        });
+    }
   }
+
+  if (provider === 'yahoo' || provider === 'twelvedata' || provider === 'finnhub') {
+    const range =
+      days <= 14 ? '1mo' : days <= 60 ? '3mo' : days <= 180 ? '1y' : '2y';
+    const resp = await httpClient.get(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`,
+      {
+        params: { range, interval: '1d' },
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        timeout: 6000,
+      }
+    );
+    return normalizeYahooHistory(resp.data, days);
+  }
+
   return null;
 }
 
@@ -314,7 +494,10 @@ export async function getQuote(rawSymbol, { bypassCache = false } = {}) {
     if (provider !== 'simulated') {
       try {
         quote = await fetchLiveQuote(symbol, provider);
-      } catch {
+      } catch (err) {
+        if (err instanceof AppError && err.statusCode === 404) {
+          throw err;
+        }
         quote = null;
       }
     }
@@ -355,12 +538,16 @@ export async function getBatchQuotes(rawSymbols = []) {
 
   const entries = await Promise.all(
     unique.map(async (sym) => {
-      const quote = await getQuote(sym);
-      return [sym, quote];
+      try {
+        const quote = await getQuote(sym);
+        return [sym, quote];
+      } catch {
+        return null;
+      }
     })
   );
 
-  return Object.fromEntries(entries);
+  return Object.fromEntries(entries.filter(Boolean));
 }
 
 export async function getHistory(rawSymbol, days = 30) {
@@ -381,7 +568,7 @@ export async function getHistory(rawSymbol, days = 30) {
     const provider = getActiveProviderMode();
     let history = null;
 
-    if (provider === 'twelvedata') {
+    if (provider !== 'simulated') {
       try {
         history = await fetchLiveHistory(symbol, safeDays, provider);
       } catch {
@@ -406,8 +593,9 @@ export async function getHistory(rawSymbol, days = 30) {
   }
 }
 
-export function searchTickers(rawQuery = '') {
-  const q = String(rawQuery || '').trim().toUpperCase();
+export async function searchTickers(rawQuery = '') {
+  const trimmed = String(rawQuery || '').trim();
+  const q = trimmed.toUpperCase();
   if (!q) {
     return TICKER_UNIVERSE.slice(0, 8).map(({ symbol, name, exchange, sector }) => ({
       symbol,
@@ -417,21 +605,68 @@ export function searchTickers(rawQuery = '') {
     }));
   }
 
-  const matches = TICKER_UNIVERSE.filter(
+  const cached = searchCache.get(q);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  const localMatches = TICKER_UNIVERSE.filter(
     (t) => t.symbol.includes(q) || t.name.toUpperCase().includes(q) || t.sector.toUpperCase().includes(q)
   ).slice(0, 8);
 
-  if (matches.length === 0 && SYMBOL_REGEX.test(q)) {
+  const provider = getActiveProviderMode();
+  if (provider !== 'simulated') {
+    try {
+      const resp = await httpClient.get('https://query1.finance.yahoo.com/v1/finance/search', {
+        params: { q: trimmed, quotesCount: 10, newsCount: 0 },
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        timeout: 4500,
+      });
+      const liveResults = (resp.data?.quotes || [])
+        .filter(
+          (item) =>
+            (item.quoteType === 'EQUITY' || item.quoteType === 'ETF') &&
+            item.symbol &&
+            SYMBOL_REGEX.test(item.symbol.toUpperCase())
+        )
+        .slice(0, 8)
+        .map((item) => {
+          const sym = item.symbol.toUpperCase();
+          const known = UNIVERSE_MAP.get(sym);
+          return {
+            symbol: sym,
+            name: item.shortname || item.longname || known?.name || sym,
+            exchange: normalizeExchangeName(item.exchDisp || item.exchange, known?.exchange || 'US'),
+            sector: known?.sector || item.sectorDisp || item.quoteType || 'Equities',
+          };
+        });
+
+      if (liveResults.length > 0) {
+        searchCache.set(q, { value: liveResults, expiresAt: Date.now() + SEARCH_TTL_MS });
+        return liveResults;
+      }
+    } catch {
+      // Fall back to curated universe on network outage
+    }
+  }
+
+  if (localMatches.length > 0) {
+    const res = localMatches.map(({ symbol, name, exchange, sector }) => ({
+      symbol,
+      name,
+      exchange,
+      sector,
+    }));
+    searchCache.set(q, { value: res, expiresAt: Date.now() + SEARCH_TTL_MS });
+    return res;
+  }
+
+  if (provider === 'simulated' && SYMBOL_REGEX.test(q)) {
     const meta = getMetadata(q);
     return [{ symbol: meta.symbol, name: meta.name, exchange: meta.exchange, sector: meta.sector }];
   }
 
-  return matches.map(({ symbol, name, exchange, sector }) => ({
-    symbol,
-    name,
-    exchange,
-    sector,
-  }));
+  return [];
 }
 
 export async function getMarketMovers() {

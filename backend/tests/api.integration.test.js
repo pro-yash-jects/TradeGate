@@ -308,6 +308,14 @@ describe('TradeGate API Integration Tests', () => {
     assert.equal(sellLimit.body.transaction.status, 'pending');
     assert.equal(sellLimit.body.transaction.pendingKind, 'limit');
 
+    // Admin cannot manually approve an untriggered resting limit order
+    const forceApproveLimit = await request(app)
+      .patch(`/api/transactions/${sellLimit.body.transaction._id}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ status: 'approved' });
+    assert.equal(forceApproveLimit.status, 409);
+    assert.equal(forceApproveLimit.body.code, 'LIMIT_ORDER_NOT_TRIGGERED');
+
     // Other trader cannot cancel someone else's order
     const forbiddenCancel = await request(app)
       .post(`/api/transactions/${sellLimit.body.transaction._id}/cancel`)
@@ -415,5 +423,52 @@ describe('TradeGate API Integration Tests', () => {
     assert.equal(portfolioRes.status, 200);
     assert.equal(portfolioRes.body.holdings.length, 3);
     assert.equal(portfolioRes.body.pendingOrdersCount, 2);
+  });
+
+  test('resting limit buy auto-fills on /api/transactions fetch when market drops below limit and refunds excess escrow', async () => {
+    const trader = await createUserAndLogin({ email: 'limitfill@example.com' });
+    const quoteRes = await request(app).get('/api/stocks/search/AAPL');
+    const marketPrice = quoteRes.body.price;
+
+    // Place a resting limit buy well below current market
+    const restingBuy = await request(app)
+      .post('/api/transactions/buy')
+      .set('Authorization', `Bearer ${trader.token}`)
+      .send({
+        symbol: 'AAPL',
+        quantity: 4,
+        orderType: 'limit',
+        limitPrice: Math.round((marketPrice - 15) * 100) / 100,
+      });
+    assert.equal(restingBuy.status, 201);
+    assert.equal(restingBuy.body.transaction.status, 'pending');
+    assert.equal(restingBuy.body.transaction.pendingKind, 'limit');
+
+    // Simulate market drop by adjusting limitPrice above current market on the resting order doc
+    await Transaction.findByIdAndUpdate(restingBuy.body.transaction._id, {
+      limitPrice: Math.round((marketPrice + 10) * 100) / 100,
+      totalAmount: Math.round(4 * (marketPrice + 10) * 100) / 100,
+    });
+    await User.findByIdAndUpdate(trader.user._id, {
+      cashBalance: Math.round((100000 - 4 * (marketPrice + 10)) * 100) / 100,
+      reservedCash: Math.round(4 * (marketPrice + 10) * 100) / 100,
+    });
+
+    // Fetching GET /api/transactions automatically evaluates & fills eligible limit orders
+    const txRes = await request(app)
+      .get('/api/transactions')
+      .set('Authorization', `Bearer ${trader.token}`);
+    assert.equal(txRes.status, 200);
+    assert.equal(txRes.body[0].status, 'approved');
+    assert.equal(txRes.body[0].price, marketPrice);
+
+    const me = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${trader.token}`);
+    assert.equal(me.body.user.reservedCash, 0);
+    assert.equal(
+      me.body.user.cashBalance,
+      Math.round((100000 - 4 * marketPrice) * 100) / 100
+    );
   });
 });

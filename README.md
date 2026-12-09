@@ -12,7 +12,7 @@ Every buy and sell order is validated against server-side market quotes, evaluat
 flowchart LR
   UI["React 19 Terminal<br/>(Dashboard / Order Ticket / Admin Ops)"] -->|JWT + Idempotency-Key| API["Express 5 REST API<br/>(Helmet, Rate Limit, Zod)"]
   API --> Market["MarketDataService<br/>(TTL Cache + Coalescing)"]
-  Market -->|Primary| Twelve["TwelveData / Finnhub APIs"]
+  Market -->|Primary| Twelve["TwelveData / Finnhub / Yahoo Finance"]
   Market -->|Fallback| Sim["Deterministic Equity Simulator"]
   API --> Risk["RiskGateService<br/>(Halt, Limits, Threshold, Limit Match)"]
   Risk -->|Within Limits| Exec["TradingService<br/>(Atomic $gte Settlement)"]
@@ -36,7 +36,7 @@ flowchart LR
 ## Key Engineering Highlights
 
 - **Atomic Escrow & Cost-Basis Accounting**: Tracks `cashBalance`, `reservedCash`, per-symbol `quantity`, `reservedQuantity`, weighted-average `avgBuyPrice`, `totalCostBasis`, and `realizedPnl`.
-- **Resilient Market Data Adapter**: Supports **TwelveData**, **Finnhub**, and a deterministic intraday simulator fallback (`MARKET_PROVIDER=auto|twelvedata|finnhub|simulated`) with in-flight request coalescing to avoid rate-limit exhaustion.
+- **Resilient Market Data Adapter**: Supports **TwelveData**, **Finnhub**, **Yahoo Finance** (zero-key live quotes & OHLCV), and a deterministic intraday simulator fallback (`MARKET_PROVIDER=auto|yahoo|twelvedata|finnhub|simulated`) with in-flight request coalescing to avoid rate-limit exhaustion.
 - **Compliance & Risk Operations Console**: Administrators can approve/reject queued orders with audit notes, tune risk thresholds or trigger an emergency `tradingHalted` circuit breaker live, and inspect/fund/suspend trader accounts.
 - **Accessible, Modern Frontend**: Built with native `<dialog>` modals (`showModal()` + light-dismiss fallback), `:user-invalid` post-interaction form validation, `color-scheme` dark/light persistence without FOUC, route-level code splitting, and CSV ledger export.
 - **Automated Verification**: Backend unit & HTTP/MongoDB integration test suite (`node --test`, `supertest`, `mongodb-memory-server`), ESLint, Vite production build checks, and GitHub Actions CI.

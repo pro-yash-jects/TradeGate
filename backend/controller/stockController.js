@@ -11,7 +11,7 @@ import {
 
 export const searchTickersHandler = async (req, res) => {
   const q = req.query.q || '';
-  const results = searchTickers(q);
+  const results = await searchTickers(q);
   res.status(200).json({ results });
 };
 

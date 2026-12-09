@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { INITIAL_PAPER_CAPITAL } from '../utils/money.js';
+import { INITIAL_PAPER_CAPITAL, round2 } from '../utils/money.js';
 
 const userSchema = new mongoose.Schema(
   {
@@ -69,9 +69,9 @@ userSchema.methods.toSafeProfile = function toSafeProfile() {
     email: this.email,
     role: this.role,
     status: this.status,
-    cashBalance: this.cashBalance,
-    reservedCash: this.reservedCash,
-    initialCapital: this.initialCapital,
+    cashBalance: round2(this.cashBalance),
+    reservedCash: round2(this.reservedCash),
+    initialCapital: round2(this.initialCapital),
     watchList: this.watchList || [],
     createdAt: this.createdAt,
   };

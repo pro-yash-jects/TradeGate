@@ -120,24 +120,32 @@ export const updateUserByAdmin = async (req, res) => {
     }
   }
 
-  const updateOps = {};
-  if (role || status) {
-    updateOps.$set = {};
-    if (role) updateOps.$set.role = role;
-    if (status) updateOps.$set.status = status;
+  const setFields = {};
+  if (role) setFields.role = role;
+  if (status) setFields.status = status;
+
+  const pipeline = [];
+  if (Object.keys(setFields).length > 0) {
+    pipeline.push({ $set: setFields });
   }
   if (grantCash && grantCash > 0) {
     const delta = round2(grantCash);
-    updateOps.$inc = { cashBalance: delta, initialCapital: delta };
+    pipeline.push({
+      $set: {
+        cashBalance: { $round: [{ $add: ['$cashBalance', delta] }, 2] },
+        initialCapital: { $round: [{ $add: ['$initialCapital', delta] }, 2] },
+      },
+    });
   }
 
-  if (!updateOps.$set && !updateOps.$inc) {
+  if (pipeline.length === 0) {
     throw new AppError('No valid user updates supplied', 400, 'EMPTY_UPDATE');
   }
 
-  const updated = await User.findByIdAndUpdate(id, updateOps, {
+  const updated = await User.findByIdAndUpdate(id, pipeline, {
     returnDocument: 'after',
     runValidators: true,
+    updatePipeline: true,
   });
   if (!updated) {
     throw new AppError('User not found', 404, 'USER_NOT_FOUND');

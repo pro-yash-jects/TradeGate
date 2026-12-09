@@ -144,7 +144,7 @@ export default function SignUp() {
               <div className="relative">
                 <input
                   id="signup-password"
-                  name="new-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   minLength={8}
