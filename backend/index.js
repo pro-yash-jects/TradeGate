@@ -1,40 +1,42 @@
-//imports
-import express from "express";
-import dotenv from "dotenv"
-import connectDB from "./config/db.js";
-import authRoutes from "./routes/authRoutes.js";
-import stockRoutes from "./routes/stockRoutes.js";
-import {authenticate, authorizeAdmin} from "./middleware/authMiddleWare.js"
-import cors from "cors";
+import dotenv from 'dotenv';
+import mongoose from 'mongoose';
+import connectDB from './config/db.js';
+import { createApp } from './app.js';
+import { getOrCreatePolicy } from './services/riskGateService.js';
+import { seedIfEmpty } from './scripts/seed.js';
 
-//env initalisation
 dotenv.config();
-const env = process.env;
 
-//initalisation
-const app = express()
-app.use(express.json())
-app.use(cors(
-    {
-        origin:process.env.FRONTEND
+const PORT = Number(process.env.PORT) || 3000;
+
+async function startServer() {
+  try {
+    await connectDB();
+    await getOrCreatePolicy();
+
+    if (process.env.AUTO_SEED === 'true') {
+      await seedIfEmpty();
     }
-))
 
-//connecting db
-connectDB();
+    const app = createApp();
+    const server = app.listen(PORT, () => {
+      console.log(`TradeGate API listening on port ${PORT}`);
+    });
 
-app.use('/api/auth', authRoutes)
-app.use('/api/stocks', stockRoutes)
+    const shutdown = async (signal) => {
+      console.log(`${signal} received, shutting down gracefully...`);
+      server.close(async () => {
+        await mongoose.connection.close();
+        process.exit(0);
+      });
+    };
 
-// '/' route
-app.get('/', authenticate,authorizeAdmin ,(req, res) => {
-    res.send("hello world");
-})
+    process.on('SIGINT', () => shutdown('SIGINT'));
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+  } catch (err) {
+    console.error('Failed to start TradeGate API:', err);
+    process.exit(1);
+  }
+}
 
-// app.use('/api/transactions', transactionRoutes)
-
-
-//Listener
-app.listen(env.PORT, () => {
-    console.log("App is listening on port: ", env.PORT);
-})
+startServer();

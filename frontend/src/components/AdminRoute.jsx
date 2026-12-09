@@ -16,7 +16,7 @@ export default function AdminRoute({ children }) {
     return <Navigate to="/login" replace />;
   }
 
-  if (user?.role !== 'Admin') {
+  if (user?.role?.toLowerCase() !== 'admin') {
     return <Navigate to="/dashboard" replace />;
   }
 

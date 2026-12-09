@@ -1,0 +1,114 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "TradeGate API",
+    "version": "2.0.0",
+    "description": "Risk-gated paper trading, portfolio accounting, and compliance review API."
+  },
+  "servers": [
+    { "url": "http://localhost:3000/api", "description": "Local development" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health and dependency status",
+        "responses": { "200": { "description": "Service status" } }
+      }
+    },
+    "/auth/signup": {
+      "post": {
+        "summary": "Create a trader account with $100,000 paper capital",
+        "responses": { "201": { "description": "User created" }, "409": { "description": "Email already exists" } }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Authenticate and issue JWT",
+        "responses": { "200": { "description": "Authenticated" }, "401": { "description": "Invalid credentials" } }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Get current authenticated user profile and balances",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "description": "User profile" } }
+      }
+    },
+    "/auth/users": {
+      "get": {
+        "summary": "List all users with order statistics (Admin)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "description": "User directory" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/stocks/search": {
+      "get": {
+        "summary": "Search tickers by symbol, company name, or sector",
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Matching symbols" } }
+      }
+    },
+    "/stocks/search/{symbol}": {
+      "get": {
+        "summary": "Get normalized real-time or simulated quote for a symbol",
+        "parameters": [{ "name": "symbol", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Normalized quote" } }
+      }
+    },
+    "/stocks/quotes": {
+      "get": {
+        "summary": "Batch quote lookup for comma-separated symbols",
+        "parameters": [{ "name": "symbols", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Quote map" } }
+      }
+    },
+    "/stocks/history/{symbol}": {
+      "get": {
+        "summary": "Historical OHLCV series for charting",
+        "parameters": [
+          { "name": "symbol", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "OHLCV bar array" } }
+      }
+    },
+    "/stocks/watchlist": {
+      "get": { "summary": "Get user watchlist", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Watchlist symbols" } } },
+      "post": { "summary": "Add symbol to watchlist", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Updated watchlist" } } }
+    },
+    "/transactions": {
+      "get": { "summary": "Get authenticated user's orders", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Transaction list" } } }
+    },
+    "/transactions/portfolio": {
+      "get": { "summary": "Get computed portfolio valuation, P&L, and holdings", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Portfolio summary" } } }
+    },
+    "/transactions/buy": {
+      "post": { "summary": "Submit a market or limit buy order with idempotency support", "security": [{ "bearerAuth": [] }], "responses": { "201": { "description": "Order placed" } } }
+    },
+    "/transactions/sell": {
+      "post": { "summary": "Submit a market or limit sell order", "security": [{ "bearerAuth": [] }], "responses": { "201": { "description": "Order placed" } } }
+    },
+    "/transactions/{id}/cancel": {
+      "post": { "summary": "Cancel a pending order and release escrow", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Order cancelled" } } }
+    },
+    "/transactions/all": {
+      "get": { "summary": "List all platform orders (Admin)", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "All orders" } } }
+    },
+    "/transactions/{id}": {
+      "patch": { "summary": "Approve or reject a pending order (Admin)", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Order reviewed" } } }
+    },
+    "/transactions/policy": {
+      "get": { "summary": "Get TradeGate risk gate policy (Admin)", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Risk policy" } } },
+      "patch": { "summary": "Update TradeGate risk gate policy (Admin)", "security": [{ "bearerAuth": [] }], "responses": { "200": { "description": "Updated policy" } } }
+    }
+  }
+}

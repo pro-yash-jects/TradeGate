@@ -1,29 +1,52 @@
-import jwt from 'jsonwebtoken'
+import { User } from '../models/User.js';
+import { AppError } from '../utils/AppError.js';
+import { verifyAuthToken } from '../utils/jwt.js';
 
-export const authenticate = async (req,res,next)=>{
-    const authHeader = req.headers.authorization;
-    if(!authHeader){
-        res.status(400).json({message: "Token not found"});
-        console.log("token wasn't provided")
-        return;
-    }
-    const token = authHeader.split(' ')[1];
-    try{
-        const decode = jwt.verify(token, process.env.JWT_SECRET);
-        req.user = decode;
-    }
-    catch(err){
-        res.status(400).send("invalid signature"); 
-        return}
-    
-    next();
-}
+export const authenticate = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return next(new AppError('Authentication required', 401, 'AUTH_TOKEN_MISSING'));
+  }
 
-export const authorizeAdmin = async (req,res,next) =>{
-    if (req.user.role !== "admin"){
-        res.status(403).json({message:"Unauthorized"})
-        return;
-    }
-    next();
-    
-}
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return next(new AppError('Authentication required', 401, 'AUTH_TOKEN_MISSING'));
+  }
+
+  let decoded;
+  try {
+    decoded = verifyAuthToken(token);
+  } catch (err) {
+    const message = err.name === 'TokenExpiredError'
+      ? 'Session expired. Please sign in again.'
+      : 'Invalid authentication token';
+    return next(new AppError(message, 401, 'AUTH_TOKEN_INVALID'));
+  }
+
+  const user = await User.findById(decoded.id).select('_id firstName lastName email role status cashBalance reservedCash initialCapital watchList');
+  if (!user) {
+    return next(new AppError('Account no longer exists', 401, 'AUTH_USER_NOT_FOUND'));
+  }
+
+  if (user.status === 'suspended') {
+    return next(new AppError('Account is suspended. Contact TradeGate support.', 403, 'ACCOUNT_SUSPENDED'));
+  }
+
+  req.user = {
+    id: String(user._id),
+    role: String(user.role || 'user').toLowerCase(),
+    status: user.status,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+  };
+  req.userDoc = user;
+  next();
+};
+
+export const authorizeAdmin = (req, res, next) => {
+  if (!req.user || req.user.role !== 'admin') {
+    return next(new AppError('Admin authorization required', 403, 'FORBIDDEN'));
+  }
+  next();
+};

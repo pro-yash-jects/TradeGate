@@ -1,91 +1,27 @@
 # TradeGate Frontend
 
-A simple React trading application built with Vite, React, and Tailwind CSS.
+React 19 + Vite trading terminal and compliance dashboard for TradeGate.
 
 ## Features
 
-- Stock search and real-time quotes
-- User authentication (login/signup)
-- Trading dashboard
-- Watchlist management
-- Dark/Light theme toggle
-- Admin panel
-
-## Tech Stack
-
-- React 19
-- Vite
-- React Router
-- Tailwind CSS
-- Axios
-- Recharts (for stock charts)
+- **Portfolio & Market Dashboard**: KPI valuation strip, normalized real-time/simulated quotes, multi-range Recharts price history (`7D`–`1Y`), capital allocation chart, holdings table, and batch-priced watchlist.
+- **Order Execution Terminal**: Market & limit buy/sell tickets with live quote lookup, quick position sizing (`25%`, `50%`, `Max`), pre-trade Risk Gate previews, idempotent submissions, limit fill evaluation, and CSV ledger export.
+- **Compliance Operations Console**: Admin approval queue with native `<dialog>` audit review modals, live Risk Policy configuration (notional threshold & circuit breaker halt), and user capital/status controls.
+- **Theme & Accessibility**: FOUC-free Light/Dark/System `color-scheme` syncing, post-interaction `:user-invalid` validation, and keyboard-accessible regions.
 
 ## Local Development
 
-1. Install dependencies:
 ```bash
 npm install
-```
-
-2. Create a `.env` file (see `.env.example`):
-```
-VITE_API_URL=/api
-```
-
-3. Start the development server:
-```bash
+cp .env.example .env
 npm run dev
 ```
 
-The app will run on `http://localhost:5173` and proxy API requests to `http://localhost:3000`.
+Runs on `http://localhost:5173` and proxies `/api` requests to `http://localhost:3000`.
 
-## Building for Production
+## Scripts
 
-```bash
-npm run build
-```
-
-This creates a production build in the `dist` folder.
-
-## Deploying to Vercel
-
-1. Push your code to GitHub
-
-2. Import your repository in Vercel
-
-3. Configure environment variables in Vercel dashboard:
-   - `VITE_API_URL` = Your backend API URL (e.g., `https://your-backend.herokuapp.com/api`)
-
-4. Deploy! Vercel will automatically:
-   - Run `npm run build`
-   - Deploy the `dist` folder
-   - Handle client-side routing (configured in `vercel.json`)
-
-## Environment Variables
-
-- `VITE_API_URL`: Backend API base URL
-  - Local: `/api` (uses Vite proxy)
-  - Production: Full backend URL (e.g., `https://api.example.com/api`)
-
-## Project Structure
-
-```
-src/
-├── api/          # Axios configuration
-├── components/   # Reusable components
-├── context/      # React context (Auth, Theme)
-├── pages/        # Page components
-├── App.jsx       # Main app component
-└── main.jsx      # App entry point
-```
-
-## Available Scripts
-
-- `npm run dev` - Start development server
-- `npm run build` - Build for production
-- `npm run preview` - Preview production build
-- `npm run lint` - Run ESLint
-
-## Notes
-
-This is a student project focused on simplicity and learning. Not all features are production-grade.
+- `npm run dev` — Start Vite dev server
+- `npm run build` — Build production bundle with route-level code splitting
+- `npm run preview` — Preview production build
+- `npm run lint` — Run ESLint

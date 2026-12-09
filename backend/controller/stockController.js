@@ -1,82 +1,92 @@
-import axios from "axios";
-import { User } from "../models/User.js";
+import { User } from '../models/User.js';
+import { AppError } from '../utils/AppError.js';
+import {
+  getBatchQuotes,
+  getHistory,
+  getMarketMovers,
+  getQuote,
+  normalizeSymbol,
+  searchTickers,
+} from '../services/marketDataService.js';
+
+export const searchTickersHandler = async (req, res) => {
+  const q = req.query.q || '';
+  const results = searchTickers(q);
+  res.status(200).json({ results });
+};
 
 export const searchStock = async (req, res) => {
-    const symbol = req.params.symbol?.trim();
-    if (!symbol) {
-        return res.status(400).json({ error: "Invalid or empty stock symbol" });
-    }
-    try {
-        const response = await axios.get("https://api.twelvedata.com/quote", {
-            params: {
-                symbol,
-                apikey : process.env.TWELVE_KEY
-            }
-        }
-        )
-        res.status(200).json(response.data);
-        return;
-    }
-    catch (err) {
-        console.log("Error: ", err);
-        res.status(500).send("Error while getting current data")
-    }
-}
+  const quote = await getQuote(req.params.symbol);
+  res.status(200).json(quote);
+};
 
-// Get user's watchlist
+export const getBatchQuotesHandler = async (req, res) => {
+  const raw = String(req.query.symbols || '');
+  const symbols = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 25);
+
+  if (symbols.length === 0) {
+    return res.status(200).json({ quotes: {} });
+  }
+
+  const quotes = await getBatchQuotes(symbols);
+  res.status(200).json({ quotes });
+};
+
+export const getStockHistory = async (req, res) => {
+  const days = req.query.days ? Number(req.query.days) : 30;
+  const history = await getHistory(req.params.symbol, days);
+  res.status(200).json(history);
+};
+
+export const getMarketMoversHandler = async (req, res) => {
+  const movers = await getMarketMovers();
+  res.status(200).json({ movers });
+};
+
 export const getWatchlist = async (req, res) => {
-    try {
-        const user = await User.findById(req.user.id);
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-        res.json({ watchList: user.watchList || [] });
-    } catch (error) {
-        res.status(500).json({ message: "Error fetching watchlist" });
-    }
+  const user = await User.findById(req.user.id).select('watchList');
+  if (!user) {
+    throw new AppError('User not found', 404, 'USER_NOT_FOUND');
+  }
+  res.status(200).json({ watchList: user.watchList || [] });
 };
 
-// Add symbol to watchlist
 export const addToWatchlist = async (req, res) => {
-    try {
-        const { symbol } = req.body;
-        if (!symbol) {
-            return res.status(400).json({ message: "Symbol is required" });
-        }
-        
-        const user = await User.findById(req.user.id);
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-        
-        // Add symbol if not already in watchlist
-        if (!user.watchList.includes(symbol.toUpperCase())) {
-            user.watchList.push(symbol.toUpperCase());
-            await user.save();
-        }
-        
-        res.json({ message: "Added to watchlist", watchList: user.watchList });
-    } catch (error) {
-        res.status(500).json({ message: "Error adding to watchlist" });
-    }
+  const symbol = normalizeSymbol(req.body.symbol);
+  const user = await User.findByIdAndUpdate(
+    req.user.id,
+    { $addToSet: { watchList: symbol } },
+    { returnDocument: 'after' }
+  ).select('watchList');
+
+  if (!user) {
+    throw new AppError('User not found', 404, 'USER_NOT_FOUND');
+  }
+
+  res.status(200).json({
+    message: 'Added to watchlist',
+    watchList: user.watchList || [],
+  });
 };
 
-// Remove symbol from watchlist
 export const removeFromWatchlist = async (req, res) => {
-    try {
-        const { symbol } = req.params;
-        
-        const user = await User.findById(req.user.id);
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-        
-        // Remove symbol from watchlist
-        user.watchList = user.watchList.filter(s => s !== symbol.toUpperCase());
-        await user.save();
-        
-        res.json({ message: "Removed from watchlist", watchList: user.watchList });
-    } catch (error) {
-        res.status(500).json({ message: "Error removing from watchlist" });
-    }
+  const symbol = normalizeSymbol(req.params.symbol);
+  const user = await User.findByIdAndUpdate(
+    req.user.id,
+    { $pull: { watchList: symbol } },
+    { returnDocument: 'after' }
+  ).select('watchList');
+
+  if (!user) {
+    throw new AppError('User not found', 404, 'USER_NOT_FOUND');
+  }
+
+  res.status(200).json({
+    message: 'Removed from watchlist',
+    watchList: user.watchList || [],
+  });
 };

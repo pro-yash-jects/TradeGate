@@ -1,13 +1,10 @@
 import axios from 'axios';
 
-// Simple API configuration
-// In development: uses Vite proxy (/api -> http://localhost:3000)
-// In production: set VITE_API_URL environment variable in Vercel
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
+  timeout: 15000,
 });
 
-// Add auth token to all requests
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) {
@@ -15,5 +12,33 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+let unauthorizedHandler = null;
+
+export function registerUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
+}
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error.response?.status;
+    const url = error.config?.url || '';
+    const isAuthAttempt = url.includes('/auth/login') || url.includes('/auth/signup');
+
+    if (status === 401 && !isAuthAttempt && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    return Promise.reject(error);
+  }
+);
+
+export function getApiErrorMessage(err, fallback = 'Something went wrong. Please try again.') {
+  const data = err?.response?.data;
+  if (data?.message) return data.message;
+  if (typeof data === 'string' && data.trim()) return data;
+  if (data?.error) return data.error;
+  return err?.message || fallback;
+}
 
 export default api;

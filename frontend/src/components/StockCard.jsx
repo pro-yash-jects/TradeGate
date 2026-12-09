@@ -1,103 +1,172 @@
-import { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip } from 'recharts';
+import { useEffect, useId, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Star, TrendingDown, TrendingUp } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import api from '../api/axios';
+import { useAuth } from '../context/AuthContext';
+import { formatCompactNumber, formatCurrency, formatPercent } from '../utils/format';
+
+const RANGE_OPTIONS = [
+  { label: '7D', days: 7 },
+  { label: '1M', days: 30 },
+  { label: '3M', days: 90 },
+  { label: '1Y', days: 365 },
+];
 
 export default function StockCard({ symbol, data }) {
   const { isInWatchlist, addToWatchlist, removeFromWatchlist, token } = useAuth();
   const [watchlistLoading, setWatchlistLoading] = useState(false);
   const [chartData, setChartData] = useState([]);
-  const [chartDays, setChartDays] = useState(7);
+  const [chartDays, setChartDays] = useState(30);
   const [chartLoading, setChartLoading] = useState(false);
+  const gradientId = useId();
 
   const inWatchlist = isInWatchlist(symbol);
-  const isPositive = data.d >= 0;
-  const changeColor = isPositive ? 'text-emerald-400' : 'text-red-400';
-  const changeBg = isPositive ? 'bg-emerald-500/10' : 'bg-red-500/10';
-  const arrow = isPositive ? '▲' : '▼';
+  const price = Number(data?.price ?? 0);
+  const change = Number(data?.change ?? 0);
+  const changePercent = Number(data?.changePercent ?? 0);
+  const isPositive = change >= 0;
+
+  const accentHex = isPositive ? '#10b981' : '#ef4444';
+  const changeColor = isPositive
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : 'text-red-600 dark:text-red-400';
+  const changeBg = isPositive
+    ? 'bg-emerald-500/10 border-emerald-500/20'
+    : 'bg-red-500/10 border-red-500/20';
 
   const stats = [
-    { label: 'Open', value: data.open },
-    { label: 'High', value: data.high },
-    { label: 'Low', value: data.low },
-    { label: 'Prev Close', value: data.previous_close },
+    { label: 'Open', value: formatCurrency(data?.open) },
+    { label: 'Day High', value: formatCurrency(data?.high) },
+    { label: 'Day Low', value: formatCurrency(data?.low) },
+    { label: 'Prev Close', value: formatCurrency(data?.previousClose) },
+    { label: 'Volume', value: data?.volume ? formatCompactNumber(data.volume) : '—' },
   ];
 
   useEffect(() => {
+    let active = true;
+    const fetchChart = async () => {
+      setChartLoading(true);
+      try {
+        const res = await api.get(`/stocks/history/${symbol}?days=${chartDays}`);
+        if (active) setChartData(res.data || []);
+      } catch {
+        if (active) setChartData([]);
+      } finally {
+        if (active) setChartLoading(false);
+      }
+    };
     fetchChart();
+    return () => {
+      active = false;
+    };
   }, [symbol, chartDays]);
-
-  const fetchChart = async () => {
-    setChartLoading(true);
-    try {
-      const res = await api.get(`/stocks/history/${symbol}?days=${chartDays}`);
-      setChartData(res.data || []);
-    } catch {
-      setChartData([]);
-    } finally {
-      setChartLoading(false);
-    }
-  };
 
   const toggleWatchlist = async () => {
     setWatchlistLoading(true);
     try {
       if (inWatchlist) await removeFromWatchlist(symbol);
       else await addToWatchlist(symbol);
-    } catch {
-      // silent — backend may not be ready
     } finally {
       setWatchlistLoading(false);
     }
   };
 
+  const sourceLabel =
+    data?.source === 'twelvedata'
+      ? 'TwelveData Live'
+      : data?.source === 'finnhub'
+        ? 'Finnhub Live'
+        : 'Simulated Market Feed';
+
   return (
-    <div className="bg-white dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/50 rounded-2xl p-6 backdrop-blur-sm">
+    <section
+      aria-label={`${symbol} Quote and Price Chart`}
+      className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm"
+    >
       {/* Header */}
-      <div className="flex items-start justify-between mb-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
         <div>
-          <div className="flex items-center gap-3">
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{symbol}</h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {symbol}
+            </h2>
+            {data?.exchange && (
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                {data.exchange}
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+              {sourceLabel}
+            </span>
             {token && (
               <button
+                type="button"
                 onClick={toggleWatchlist}
                 disabled={watchlistLoading}
-                className="cursor-pointer"
+                aria-pressed={inWatchlist}
+                aria-label={inWatchlist ? `Remove ${symbol} from watchlist` : `Add ${symbol} to watchlist`}
                 title={inWatchlist ? 'Remove from watchlist' : 'Add to watchlist'}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
               >
-                <svg
-                  className={`w-6 h-6 transition-colors ${inWatchlist ? 'text-yellow-400 fill-yellow-400' : 'text-slate-400 dark:text-slate-500'}`}
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  fill={inWatchlist ? 'currentColor' : 'none'}
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
-                </svg>
+                <Star
+                  className={`w-5 h-5 ${
+                    inWatchlist
+                      ? 'text-amber-400 fill-amber-400'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                  aria-hidden="true"
+                />
               </button>
             )}
           </div>
-          <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Real-time quote</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            {data?.name || symbol}
+            {data?.sector ? ` · ${data.sector}` : ''}
+          </p>
         </div>
-        <div className={`${changeBg} ${changeColor} px-3 py-1 rounded-full text-sm font-medium`}>
-          {arrow} {data.dp?.toFixed(2)}%
+
+        <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-semibold border ${changeBg} ${changeColor}`}>
+          {isPositive ? (
+            <TrendingUp className="w-4 h-4" aria-hidden="true" />
+          ) : (
+            <TrendingDown className="w-4 h-4" aria-hidden="true" />
+          )}
+          <span className="font-mono-num">{formatPercent(changePercent)}</span>
         </div>
       </div>
 
-      {/* Current price */}
-      <div className="mb-6">
-        <span className="text-4xl font-bold text-slate-900 dark:text-white">${data.c?.toFixed(2)}</span>
-        <span className={`ml-3 text-lg font-medium ${changeColor}`}>
-          {isPositive ? '+' : ''}{data.d?.toFixed(2)}
+      {/* Price */}
+      <div className="flex flex-wrap items-baseline gap-3 mb-6">
+        <span className="text-4xl font-bold font-mono-num text-slate-900 dark:text-white">
+          {formatCurrency(price)}
+        </span>
+        <span className={`text-base font-semibold font-mono-num ${changeColor}`}>
+          {formatCurrency(change, { signed: true })} today
         </span>
       </div>
 
-      {/* Stats grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+      {/* Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
         {stats.map((stat) => (
-          <div key={stat.label} className="bg-slate-50 dark:bg-slate-900/50 rounded-xl p-3">
-            <p className="text-slate-500 dark:text-slate-400 text-xs uppercase tracking-wider">{stat.label}</p>
-            <p className="text-slate-900 dark:text-white font-semibold mt-1">${parseFloat(stat.value).toFixed(2)}</p>
+          <div
+            key={stat.label}
+            className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 rounded-xl p-3"
+          >
+            <p className="text-slate-500 dark:text-slate-400 text-[11px] font-medium uppercase tracking-wider">
+              {stat.label}
+            </p>
+            <p className="text-slate-900 dark:text-white font-semibold font-mono-num text-sm mt-1">
+              {stat.value}
+            </p>
           </div>
         ))}
       </div>
@@ -105,65 +174,105 @@ export default function StockCard({ symbol, data }) {
       {/* Chart */}
       <div className="mb-6">
         <div className="flex items-center justify-between mb-3">
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">Price History</p>
-          <div className="flex gap-1">
-            {[7, 30].map((d) => (
+          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+            Historical Price Action
+          </p>
+          <div role="tablist" aria-label="Chart range" className="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+            {RANGE_OPTIONS.map((opt) => (
               <button
-                key={d}
-                onClick={() => setChartDays(d)}
-                className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  chartDays === d
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-700/50 text-slate-500 dark:text-slate-400'
+                key={opt.days}
+                type="button"
+                role="tab"
+                aria-selected={chartDays === opt.days}
+                onClick={() => setChartDays(opt.days)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  chartDays === opt.days
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {d}D
+                {opt.label}
               </button>
             ))}
           </div>
         </div>
+
         {chartLoading ? (
-          <div className="h-48 flex items-center justify-center">
+          <div className="h-56 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-950/40">
             <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
           </div>
+        ) : chartData.length === 0 ? (
+          <div className="h-56 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-950/40 text-sm text-slate-500">
+            Price history unavailable for {symbol}.
+          </div>
         ) : (
-          <ResponsiveContainer width="100%" height={200}>
-            <AreaChart data={chartData}>
-              <defs>
-                <linearGradient id="priceGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={isPositive ? '#10b981' : '#ef4444'} stopOpacity={0.3} />
-                  <stop offset="100%" stopColor={isPositive ? '#10b981' : '#ef4444'} stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke="#64748b" axisLine={false} tickLine={false} />
-              <YAxis domain={['auto', 'auto']} tick={{ fontSize: 11 }} stroke="#64748b" axisLine={false} tickLine={false} width={60} tickFormatter={(v) => `$${v}`} />
-              <Tooltip
-                contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '0.75rem', color: '#f1f5f9', fontSize: 13 }}
-                formatter={(value) => [`$${value.toFixed(2)}`, 'Price']}
-              />
-              <Area type="monotone" dataKey="price" stroke={isPositive ? '#10b981' : '#ef4444'} fill="url(#priceGrad)" strokeWidth={2} />
-            </AreaChart>
-          </ResponsiveContainer>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={accentHex} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={accentHex} stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.18} vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fontSize: 11 }}
+                  stroke="#64748b"
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={24}
+                />
+                <YAxis
+                  domain={['auto', 'auto']}
+                  tick={{ fontSize: 11 }}
+                  stroke="#64748b"
+                  axisLine={false}
+                  tickLine={false}
+                  width={62}
+                  tickFormatter={(v) => `$${Number(v).toFixed(0)}`}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: '0.75rem',
+                    color: '#f1f5f9',
+                    fontSize: '12px',
+                  }}
+                  formatter={(value) => [formatCurrency(value), 'Close']}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="price"
+                  stroke={accentHex}
+                  fill={`url(#${gradientId})`}
+                  strokeWidth={2}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
         )}
       </div>
 
-      {/* Buy / Sell quick actions */}
+      {/* Quick trade links */}
       {token && (
-        <div className="flex gap-3">
-          <a
-            href="/transactions"
+        <div className="flex flex-col sm:flex-row gap-3">
+          <Link
+            to={`/transactions?symbol=${encodeURIComponent(symbol)}&side=buy`}
             className="flex-1 text-center bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2.5 rounded-xl transition-colors text-sm"
           >
             Buy {symbol}
-          </a>
-          <a
-            href="/transactions"
+          </Link>
+          <Link
+            to={`/transactions?symbol=${encodeURIComponent(symbol)}&side=sell`}
             className="flex-1 text-center bg-red-600 hover:bg-red-500 text-white font-semibold py-2.5 rounded-xl transition-colors text-sm"
           >
             Sell {symbol}
-          </a>
+          </Link>
         </div>
       )}
-    </div>
+    </section>
   );
 }

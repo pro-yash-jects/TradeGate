@@ -2,19 +2,122 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  color-scheme: light dark;
+  accent-color: #10b981;
+  --scrollbar-track: light-dark(#f1f5f9, #0f172a);
+  --scrollbar-thumb: light-dark(#94a3b8, #334155);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
 body {
   margin: 0;
-  min-height: 100vh;
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  transition: background-color 0.2s, color 0.2s;
+  min-height: 100dvh;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: light-dark(#f8fafc, #020617);
+  color: light-dark(#0f172a, #f1f5f9);
+  transition: background-color 0.15s ease, color 0.15s ease;
+  -webkit-font-smoothing: antialiased;
 }
 
-.dark body {
-  background-color: #0f172a;
-  color: #f1f5f9;
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
 }
 
-body {
-  background-color: #f8fafc;
-  color: #0f172a;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native <dialog> modal scroll containment & backdrop styling */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  max-inline-size: min(32rem, calc(100dvw - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+}
+
+dialog::backdrop {
+  background-color: rgb(2 6 23 / 0.65);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Post-interaction form validation feedback */
+.tg-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: #ef4444;
+}
+
+.tg-input:user-valid {
+  border-color: #10b981;
+}
+
+.tg-error-msg {
+  display: none;
+}
+
+.tg-input:is(:user-invalid, .user-invalid-fallback) ~ .tg-error-msg,
+.tg-field:has(.tg-input:is(:user-invalid, .user-invalid-fallback)) .tg-error-msg {
+  display: flex;
+}
+
+/* Accessible tab indicator (shape + color, non-layout-shifting) */
+[role="tab"] {
+  position: relative;
+}
+
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem 0;
+  border-block-end: 2px solid #10b981;
+  border-radius: 9999px;
+}
+
+/* Responsive table region */
+.table-scroll-region {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.table-scroll-region:focus-visible {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+
+/* Visually hidden live region */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }
